@@ -1,0 +1,693 @@
+<div class="portal">
+  <header class="portal-header">
+    <a routerLink="/queues" class="brand-link"><app-brand /></a>
+    <div class="account">
+      <span
+        ><strong>{{ auth.account()?.passNumber }}</strong
+        ><small>{{ auth.admin ? 'Администратор' : 'Пользователь' }}</small></span
+      ><button class="ghost" (click)="auth.logout()">Выйти ↗</button>
+    </div>
+  </header>
+  <div class="portal-layout">
+    <aside>
+      <nav aria-label="Главное меню">
+        <a routerLink="/queues" routerLinkActive="active"><span>▤</span> Очереди</a
+        ><a routerLink="/students" routerLinkActive="active"><span>♙</span> Студенты</a
+        ><a routerLink="/entries" routerLinkActive="active"><span>☑</span> Записи</a
+        ><a routerLink="/reports" routerLinkActive="active"><span>▥</span> Отчёты</a>
+      </nav>
+      <div class="sidebar-note">
+        <strong>Всё по порядку</strong>
+        <p>Выберите очередь и запишите студента в удобное время.</p>
+      </div>
+    </aside>
+    <main class="content">
+      <div class="breadcrumbs">
+        Личный кабинет <span>/ {{ titles[section] }}</span>
+      </div>
+      <div class="page-heading">
+        <div>
+          <h1>{{ titles[section] }}</h1>
+          <p>{{ descriptions[section] }}</p>
+        </div>
+        @if (section === 'queues' && auth.admin) {
+          <button class="primary" (click)="showQueue()">+ Создать очередь</button>
+        }
+        @if (section === 'students' && auth.admin) {
+          <button class="primary" (click)="showStudent()">+ Добавить студента</button>
+        }
+        @if (section === 'entries') {
+          <button class="primary" (click)="showEntry()" [disabled]="loading()">
+            + Записать студента
+          </button>
+        }
+      </div>
+      <div class="stats">
+        <div>
+          <span>Учебные очереди</span><strong>{{ queues().length }}</strong>
+        </div>
+        <div>
+          <span>Студенты</span><strong>{{ students().length }}</strong>
+        </div>
+        <div>
+          <span>Записи в очереди</span><strong>{{ entries().length }}</strong>
+        </div>
+      </div>
+      @if (error() && !modal() && !pendingDelete()) {
+        <div class="notice error" role="alert">
+          {{ error() }} <button class="text-button" (click)="load()">Повторить</button>
+        </div>
+      }
+      @if (notice()) {
+        <div class="notice success" role="status">
+          {{ notice()
+          }}<button class="text-button" (click)="notice.set('')" aria-label="Закрыть уведомление">
+            ×
+          </button>
+        </div>
+      }
+      @if (loading()) {
+        <div class="empty" role="status">Загружаем данные…</div>
+      } @else if (section !== 'reports') {
+        <div class="toolbar">
+          <input
+            class="search"
+            aria-label="Поиск"
+            [(ngModel)]="search"
+            [placeholder]="searchPlaceholders[section]"
+            [title]="searchPlaceholders[section]"
+          /><select aria-label="Фильтр" [(ngModel)]="filter">
+            <option value="">
+              {{
+                section === 'queues'
+                  ? 'Все предметы'
+                  : section === 'students'
+                    ? 'Все группы'
+                    : 'Все очереди'
+              }}
+            </option>
+            @if (section === 'queues') {
+              @for (s of subjects; track s) {
+                <option [value]="s">{{ s }}</option>
+              }
+            }
+            @if (section === 'students') {
+              @for (g of groups; track g) {
+                <option [value]="g">{{ g }}</option>
+              }
+            }
+            @if (section === 'entries') {
+              @for (q of queues(); track q.id) {
+                <option [value]="q.id">{{ q.title }}</option>
+              }
+            }</select
+          ><button
+            class="ghost"
+            (click)="search = ''; filter = ''"
+            aria-label="Сбросить поиск и фильтр"
+          >
+            Сбросить
+          </button>
+          <div class="view-switch" aria-label="Вид списка">
+            <button
+              [class.selected]="view === 'cards'"
+              [attr.aria-pressed]="view === 'cards'"
+              (click)="view = 'cards'"
+            >
+              Карточки</button
+            ><button
+              [class.selected]="view === 'table'"
+              [attr.aria-pressed]="view === 'table'"
+              (click)="view = 'table'"
+            >
+              Таблица
+            </button>
+          </div>
+        </div>
+        @if (section === 'queues') {
+          @if (view === 'cards') {
+            <div class="card-grid">
+              @for (q of filteredQueues; track q.id) {
+                <article class="data-card">
+                  <div class="card-top">
+                    <span class="subject">{{ q.subject }}</span><span
+                      class="status"
+                      [class.closed]="!open(q)"
+                      >{{ open(q) ? 'Запись открыта' : 'Скоро открытие' }}</span
+                    >
+                  </div>
+                  <h2>{{ q.title }}</h2>
+                  <p>{{ q.teacher }}</p>
+                  <dl>
+                    <div>
+                      <dt>Аудитория</dt>
+                      <dd>{{ q.room }}</dd>
+                    </div>
+                    <div>
+                      <dt>Открытие записи</dt>
+                      <dd>{{ date(q.opensAt) }}</dd>
+                    </div>
+                    <div>
+                      <dt>Участников</dt>
+                      <dd>{{ count(q.id) }}</dd>
+                    </div>
+                  </dl>
+                  <div class="card-actions">
+                    <button class="primary" (click)="showDetails(q)">Очередь</button>
+                    @if (auth.admin) {
+                      <button class="ghost" (click)="showQueue(q)">Изменить</button
+                      ><button
+                        class="danger-text"
+                        (click)="askDelete('queues/' + q.id, q.title)"
+                        aria-label="Удалить очередь"
+                      >
+                        ×
+                      </button>
+                    }
+                  </div>
+                </article>
+              } @empty {
+                <div class="empty">
+                  Очередей не найдено. Измените поиск или создайте новую очередь.
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    @for (
+                      col of [
+                        ['title', 'Название'],
+                        ['subject', 'Предмет'],
+                        ['teacher', 'Преподаватель'],
+                        ['room', 'Кабинет'],
+                        ['opensAt', 'Открытие'],
+                      ];
+                      track col[0]
+                    ) {
+                      <th>
+                        <button (click)="sort(col[0])">{{ col[1] }}{{ mark(col[0]) }}</button>
+                      </th>
+                    }
+                    <th>Действия</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (q of filteredQueues; track q.id) {
+                    <tr>
+                      <td>
+                        <strong>{{ q.title }}</strong>
+                        @if (open(q)) {
+                          <small>Открыта<br />{{ count(q.id) }} записей</small>
+                        } @else {
+                          <small>Скоро открытие</small>
+                        }
+                      </td>
+                      <td>{{ q.subject }}</td>
+                      <td>{{ q.teacher }}</td>
+                      <td>{{ q.room }}</td>
+                      <td>{{ date(q.opensAt) }}</td>
+                      <td>
+                        <div class="row-actions">
+                          <button class="text-button" (click)="showDetails(q)">Очередь</button>
+                          @if (auth.admin) {
+                            <button class="text-button" (click)="showQueue(q)">Изменить</button
+                            ><button
+                              class="danger-text"
+                              (click)="askDelete('queues/' + q.id, q.title)"
+                            >
+                              Удалить
+                            </button>
+                          }
+                        </div>
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="6" class="empty">Очередей не найдено.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        }
+        @if (section === 'students') {
+          @if (view === 'cards') {
+            <div class="card-grid">
+              @for (s of filteredStudents; track s.id) {
+                <article class="data-card student-card">
+                  <span class="subject">{{ s.group }}</span>
+                  <h2>{{ s.lastName }} {{ s.firstName }}</h2>
+                  @if (auth.admin) {
+                    <button
+                      class="danger-text"
+                      (click)="askDelete('students/' + s.id, s.lastName + ' ' + s.firstName)"
+                    >
+                      Удалить студента
+                    </button>
+                  }
+                </article>
+              } @empty {
+                <div class="empty">Студентов не найдено.</div>
+              }
+            </div>
+          } @else {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    @for (
+                      col of [
+                        ['lastName', 'Фамилия'],
+                        ['firstName', 'Имя'],
+                        ['group', 'Группа'],
+                      ];
+                      track col[0]
+                    ) {
+                      <th>
+                        <button (click)="sort(col[0])">{{ col[1] }}{{ mark(col[0]) }}</button>
+                      </th>
+                    }
+                    @if (auth.admin) {
+                      <th>Действия</th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (s of filteredStudents; track s.id) {
+                    <tr>
+                      <td>
+                        <strong>{{ s.lastName }}</strong>
+                      </td>
+                      <td>{{ s.firstName }}</td>
+                      <td>{{ s.group }}</td>
+                      @if (auth.admin) {
+                        <td>
+                          <button
+                            class="danger-text"
+                            (click)="askDelete('students/' + s.id, s.lastName + ' ' + s.firstName)"
+                          >
+                            Удалить
+                          </button>
+                        </td>
+                      }
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="4" class="empty">Студентов не найдено.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        }
+        @if (section === 'entries') {
+          @if (view === 'cards') {
+            <div class="card-grid">
+              @for (e of filteredEntries; track e.queueId + ':' + e.studentId) {
+                <article class="data-card">
+                  <span class="subject">{{ student(e.studentId)?.group }}</span>
+                  <h2>{{ studentName(e.studentId) }}</h2>
+                  <p>{{ queueName(e.queueId) }}</p>
+                  <dl>
+                    <div>
+                      <dt>Дата записи</dt>
+                      <dd>{{ preciseDate(e.joinedAt) }}</dd>
+                    </div>
+                  </dl>
+                  <button
+                    class="danger-text"
+                    (click)="
+                      askDelete(
+                        'entries/queues/' + e.queueId + '/students/' + e.studentId,
+                        'Запись: ' + studentName(e.studentId)
+                      )
+                    "
+                  >
+                    Отменить запись
+                  </button>
+                </article>
+              } @empty {
+                <div class="empty">Записей не найдено.</div>
+              }
+            </div>
+          } @else {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Студент</th>
+                    <th>Очередь</th>
+                    <th>
+                      <button (click)="sort('joinedAt')">Дата записи{{ mark('joinedAt') }}</button>
+                    </th>
+                    <th>Действия</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (e of filteredEntries; track e.queueId + ':' + e.studentId) {
+                    <tr>
+                      <td>
+                        <strong>{{ studentName(e.studentId) }}</strong><small>{{
+                          student(e.studentId)?.group
+                        }}</small>
+                      </td>
+                      <td>{{ queueName(e.queueId) }}</td>
+                      <td>{{ preciseDate(e.joinedAt) }}</td>
+                      <td>
+                        <button
+                          class="danger-text"
+                          (click)="
+                            askDelete(
+                              'entries/queues/' + e.queueId + '/students/' + e.studentId,
+                              'Запись: ' + studentName(e.studentId)
+                            )
+                          "
+                        >
+                          Отменить
+                        </button>
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="4" class="empty">Записей не найдено.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        }
+      } @else {
+        <section class="report-panel">
+          <h2>Очереди студента</h2>
+          <p>Все очереди, в которые записан выбранный студент.</p>
+          <div class="report-controls">
+            <select
+              aria-label="Выберите студента"
+              [(ngModel)]="reportStudent"
+              (ngModelChange)="studentReport.set(null)"
+            >
+              <option [ngValue]="0">Выберите студента</option>
+              @for (s of students(); track s.id) {
+                <option [ngValue]="s.id">{{ s.lastName }} {{ s.firstName }} · {{ s.group }}</option>
+              }</select
+            ><button
+              class="primary"
+              [disabled]="!reportStudent || reportBusy()"
+              (click)="report('student')"
+            >
+              Показать
+            </button>
+          </div>
+          @if (studentReport(); as rows) {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Очередь</th>
+                    <th>Предмет</th>
+                    <th>Преподаватель</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (q of rows; track q.id) {
+                    <tr>
+                      <td>{{ q.title }}</td>
+                      <td>{{ q.subject }}</td>
+                      <td>{{ q.teacher }}</td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="3">У студента пока нет записей.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </section>
+        <section class="report-panel">
+          <div class="page-heading">
+            <div>
+              <h2>Нагрузка преподавателей</h2>
+              <p>Преподаватели по убыванию количества записавшихся студентов.</p>
+            </div>
+            <button class="primary" [disabled]="reportBusy()" (click)="report('teacher')">
+              Сформировать
+            </button>
+          </div>
+          @if (teacherReport(); as rows) {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Преподаватель</th>
+                    <th>Студентов</th>
+                    <th>Очередей</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (t of rows; track t.teacher) {
+                    <tr>
+                      <td>{{ t.teacher }}</td>
+                      <td>{{ t.totalStudents }}</td>
+                      <td>{{ t.queuesCount }}</td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="3">Пока нет данных для отчёта.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </section>
+        @if (reportBusy()) {
+          <p role="status">Формируем отчёт…</p>
+        }
+      }
+      <footer>
+        <span>РГУ нефти и газа (НИУ) имени И. М. Губкина</span
+        ><span>Электронные очереди · {{ year }}</span>
+      </footer>
+    </main>
+  </div>
+</div>
+@if (modal()) {
+  <div class="modal-backdrop" (click)="close()">
+    <section
+      class="modal"
+      [class.queue-details]="modal() === 'details'"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+      (click)="$event.stopPropagation()"
+      (keydown.escape)="close()"
+    >
+      <div class="page-heading">
+        <h2 id="modal-title">
+          {{
+            modal() === 'queue'
+              ? editing
+                ? 'Редактирование очереди'
+                : 'Новая очередь'
+              : modal() === 'student'
+                ? 'Новый студент'
+                : modal() === 'details'
+                  ? 'Очередь'
+                  : 'Запись в очередь'
+          }}
+        </h2>
+        <button class="ghost" (click)="close()" [disabled]="busy()" aria-label="Закрыть">×</button>
+      </div>
+      @if (modal() === 'queue') {
+        <form [formGroup]="queueForm" (ngSubmit)="save()" novalidate>
+          @for (
+            field of [
+              ['title', 'Название'],
+              ['subject', 'Предмет'],
+              ['teacher', 'Преподаватель'],
+              ['room', 'Кабинет'],
+              ['opensAt', 'Время открытия'],
+            ];
+            track field[0]
+          ) {
+            <label [for]="field[0]">{{ field[1] }}</label><input
+              [id]="field[0]"
+              [formControlName]="field[0]"
+              [type]="field[0] === 'opensAt' ? 'datetime-local' : 'text'"
+              [attr.aria-invalid]="invalid(queueForm, field[0])"
+            />
+            @if (invalid(queueForm, field[0])) {
+              <small class="field-error">Заполните поле «{{ field[1] }}».</small>
+            }
+          }
+          @if (editing) {
+            <p class="hint">
+              Предмет и преподаватель заданы при создании. После открытия время очереди изменить
+              нельзя.
+            </p>
+          }
+          <ng-container *ngTemplateOutlet="formEnd" />
+        </form>
+      }
+      @if (modal() === 'student') {
+        <form [formGroup]="studentForm" (ngSubmit)="save()" novalidate>
+          @for (
+            field of [
+              ['firstName', 'Имя'],
+              ['lastName', 'Фамилия'],
+              ['group', 'Группа'],
+            ];
+            track field[0]
+          ) {
+            <label [for]="field[0]">{{ field[1] }}</label><input
+              [id]="field[0]"
+              [formControlName]="field[0]"
+              [attr.aria-invalid]="invalid(studentForm, field[0])"
+            />
+            @if (invalid(studentForm, field[0])) {
+              <small class="field-error">Заполните поле «{{ field[1] }}».</small>
+            }
+          }
+          <ng-container *ngTemplateOutlet="formEnd" />
+        </form>
+      }
+      @if (modal() === 'details') {
+        @if (selectedQueue(); as q) {
+          <h3>{{ q.title }}</h3>
+          <p>{{ q.subject }} · {{ q.teacher }} · {{ q.room }}</p>
+          <p>Открытие: {{ preciseDate(q.opensAt) }}</p>
+          <form [formGroup]="entryForm" (ngSubmit)="join()">
+            <label for="joinStudent">Студент</label>
+            <select id="joinStudent" formControlName="studentId">
+              <option [ngValue]="0">Выберите студента</option>
+              @for (s of students(); track s.id) {
+                <option [ngValue]="s.id">{{ s.lastName }} {{ s.firstName }} · {{ s.group }}</option>
+              }
+            </select>
+            @if (invalid(entryForm, 'studentId')) {
+              <small class="field-error">Выберите студента.</small>
+            }
+            @if (error()) {
+              <div class="notice error" role="alert">{{ error() }}</div>
+            }
+            @if (joined()) {
+              <div class="notice success" role="status">{{ joined() }}</div>
+            }
+            <button class="primary queue-join" [disabled]="!open(q) || busy()">
+              {{ busy() ? 'Записываем…' : 'Записаться' }}
+            </button>
+            @if (!open(q)) {
+              <p class="hint">Запись ещё закрыта. Кнопка станет доступна автоматически.</p>
+            }
+          </form>
+          <h3>Участники очереди</h3>
+          @if (participantsError()) {
+            <p class="notice error" role="alert">{{ participantsError() }}</p>
+          }
+          @if (participantsLoading()) {
+            <p role="status">Загружаем участников…</p>
+          } @else {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Позиция</th>
+                    <th>Фамилия и имя</th>
+                    <th>Время записи</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (s of participants(); track s.id) {
+                    <tr>
+                      <td>{{ s.position }}</td>
+                      <td>{{ s.lastName }} {{ s.firstName }}</td>
+                      <td class="precise-time">{{ preciseDate(s.joinedAt) }}</td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="3">Пока никто не записался.</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        }
+      }
+      @if (modal() === 'entry') {
+        <form [formGroup]="entryForm" (ngSubmit)="save()" novalidate>
+          <label for="queueId">Очередь</label
+          ><select id="queueId" formControlName="queueId">
+            <option [ngValue]="0">Выберите очередь</option>
+            @for (q of queues(); track q.id) {
+              <option [ngValue]="q.id" [disabled]="!open(q)">
+                {{ q.title }}{{ !open(q) ? ' — запись ещё закрыта' : '' }}
+              </option>
+            }
+          </select>
+          @if (invalid(entryForm, 'queueId')) {
+            <small class="field-error">Выберите очередь.</small>
+          }
+          <label for="studentId">Студент</label
+          ><select id="studentId" formControlName="studentId">
+            <option [ngValue]="0">Выберите студента</option>
+            @for (s of students(); track s.id) {
+              <option [ngValue]="s.id">{{ s.lastName }} {{ s.firstName }} · {{ s.group }}</option>
+            }
+          </select>
+          @if (invalid(entryForm, 'studentId')) {
+            <small class="field-error">Выберите студента.</small>
+          }
+          <p class="hint">Повторная запись одного студента в ту же очередь недоступна.</p>
+          <ng-container *ngTemplateOutlet="formEnd" />
+        </form>
+      }
+      <ng-template #formEnd>
+        @if (error()) {
+          <div class="notice error" role="alert">{{ error() }}</div>
+        }
+        <div class="modal-actions">
+          <button type="button" class="ghost" (click)="close()" [disabled]="busy()">Отмена</button
+          ><button class="primary" [disabled]="busy()">
+            {{ busy() ? 'Сохраняем…' : 'Сохранить' }}
+          </button>
+        </div></ng-template
+      >
+    </section>
+  </div>
+}
+@if (pendingDelete(); as d) {
+  <div class="modal-backdrop">
+    <section
+      class="modal compact"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="delete-title"
+    >
+      <h2 id="delete-title">Подтвердите удаление</h2>
+      <p>{{ d.label }}</p>
+      <p class="hint">
+        Запись будет удалена. При удалении студента или очереди связанные записи также удаляются.
+      </p>
+      @if (error()) {
+        <div class="notice error" role="alert">{{ error() }}</div>
+      }
+      <div class="modal-actions">
+        <button class="ghost" [disabled]="busy()" (click)="pendingDelete.set(null); error.set('')">
+          Отмена</button
+        ><button class="danger" [disabled]="busy()" (click)="remove()">
+          {{ busy() ? 'Удаляем…' : 'Удалить' }}
+        </button>
+      </div>
+    </section>
+  </div>
+}
+
