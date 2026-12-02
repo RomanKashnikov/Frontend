@@ -371,6 +371,9 @@ nav a span {
   gap: 18px;
   margin: 26px 0;
 }
+.directory-stats {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
 .stats > div {
   background: #fff;
   padding: 20px 24px;
@@ -846,8 +849,14 @@ tbody tr:hover {
 .queue-details {
   width: 760px;
 }
-.queue-join {
+.queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   margin-top: 18px;
+}
+.queue-control {
+  margin-inline-start: auto;
 }
 .precise-time {
   white-space: nowrap;
@@ -863,3 +872,10 @@ tbody tr:hover {
   flex-shrink: 0;
 }
 
+.registration-link {
+  display: block;
+  text-align: center;
+  margin-top: 22px;
+  color: #175cbb;
+  font-weight: 600;
+}

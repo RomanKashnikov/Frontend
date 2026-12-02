@@ -1,0 +1,253 @@
+<div class="stats directory-stats">
+  <div>
+    <span>{{ auth.admin ? 'Пользователи' : 'Доступные пользователи' }}</span><strong>{{
+      users.length
+    }}</strong>
+  </div>
+  <div>
+    <span>Группы</span><strong>{{ catalog.groups.length }}</strong>
+  </div>
+  <div>
+    <span>Предметы</span><strong>{{ catalog.subjects.length }}</strong>
+  </div>
+  <div>
+    <span>Задания</span><strong>{{ catalog.tasks.length }}</strong>
+  </div>
+</div>
+<div class="toolbar">
+  @for (t of tabs; track t) {
+    <button [class]="tab === t ? 'primary' : 'ghost'" [disabled]="busy()" (click)="select(t)">
+      {{ labels[t] }}
+    </button>
+  }
+</div>
+@if (error()) {
+  <p class="notice error" role="alert">{{ error() }}</p>
+}
+@if (notice()) {
+  <p class="notice success">{{ notice() }}</p>
+}
+@if (!edit) {
+  <div class="toolbar">
+    <input
+      class="search"
+      aria-label="Поиск в справочнике"
+      [placeholder]="
+        tab === 'users'
+          ? auth.admin
+            ? 'По ФИО, пропуску, роли или группе…'
+            : 'По ФИО, пропуску или роли…'
+          : tab === 'tasks'
+            ? 'По названию задания или предмету…'
+            : 'По названию…'
+      "
+      [(ngModel)]="search"
+    />
+    @if (tab === 'users' || tab === 'tasks') {
+      <select aria-label="Фильтр справочника" [(ngModel)]="filter">
+        <option value="">
+          {{ tab === 'users' ? 'Все роли' : 'Все предметы' }}
+        </option>
+        @for (option of options; track option) {
+          <option [value]="option">{{ option }}</option>
+        }
+      </select>
+    }
+    <button class="ghost" (click)="search = ''; filter = ''">Сбросить</button>
+    <div class="view-switch">
+      <button [class.active]="view === 'cards'" (click)="view = 'cards'">Карточки</button>
+      <button [class.active]="view === 'table'" (click)="view = 'table'">Таблица</button>
+    </div>
+    @if (writable) {
+      <button class="primary" [disabled]="busy()" (click)="begin('create')">Добавить</button>
+    }
+    @if (tab === 'users' && auth.account()?.role === 'Headman') {
+      <button class="ghost" (click)="begin('role')">Назначение заместителя</button>
+    }
+  </div>
+  <ng-template #actions let-row>
+    <div class="card-actions">
+      <button class="ghost" (click)="begin('edit', row)">Изменить</button
+      ><button class="danger-text" (click)="begin('delete', row)">Удалить</button>
+      @if (tab === 'users') {
+        <button class="ghost" (click)="begin('role', row)">Роль</button>
+        @for (kind of ['students', 'teachers']; track kind) {
+          <button class="ghost" (click)="begin('profile-' + kind, row)">
+            {{ kind === 'students' ? 'Профиль студента' : 'Профиль преподавателя' }}
+          </button>
+          @if (profileExists(kind, row.id)) {
+            <button class="danger-text" (click)="begin('remove-' + kind, row)">
+              Удалить профиль {{ kind === 'students' ? 'студента' : 'преподавателя' }}
+            </button>
+          }
+        }
+      }
+    </div></ng-template
+  >
+  @if (view === 'cards') {
+    <div class="card-grid">
+      @for (row of visibleRows; track row.id) {
+        <article class="data-card">
+          <h2>{{ row.name }}</h2>
+          @if (row.detail) {
+            <p>{{ row.detail }}</p>
+          }
+          @if (writable) {
+            <ng-container *ngTemplateOutlet="actions; context: { $implicit: row }" />
+          }
+        </article>
+      } @empty {
+        <p>{{ busy() ? 'Загрузка…' : 'Ничего не найдено.' }}</p>
+      }
+    </div>
+  } @else {
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>
+              <button (click)="reverse = !reverse">
+                {{ tab === 'users' ? 'ФИО' : 'Название' }} {{ reverse ? '↓' : '↑' }}
+              </button>
+            </th>
+            @if (tab === 'tasks' || tab === 'users') {
+              <th>
+                {{
+                  tab === 'users'
+                    ? auth.admin
+                      ? 'Пропуск, роль и группы'
+                      : 'Пропуск и роль'
+                    : 'Предмет, баллы и приоритет'
+                }}
+              </th>
+            }
+            @if (writable) {
+              <th>Действия</th>
+            }
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of visibleRows; track row.id) {
+            <tr>
+              <td>{{ row.name }}</td>
+              @if (tab === 'tasks' || tab === 'users') {
+                <td>{{ row.detail }}</td>
+              }
+              @if (writable) {
+                <td><ng-container *ngTemplateOutlet="actions; context: { $implicit: row }" /></td>
+              }
+            </tr>
+          } @empty {
+            <tr>
+              <td colspan="3">{{ busy() ? 'Загрузка…' : 'Ничего не найдено.' }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+} @else {
+  <form class="report-panel" #form="ngForm" (ngSubmit)="form.valid && save()">
+    @if (action === 'delete' || action.startsWith('remove-')) {
+      <h2>Подтвердите удаление</h2>
+      <p>{{ name }}</p>
+    } @else if (action === 'role') {
+      @if (!auth.admin) {
+        <label
+          >ID студента своей группы<input name="id" type="number" required min="1" [(ngModel)]="id"
+        /></label>
+      }
+      <label
+        >Роль<select name="role" [(ngModel)]="role">
+          @for (r of roles; track r; let i = $index) {
+            @if (auth.admin || i === 1 || i === 3) {
+              <option [ngValue]="i">{{ roleNames[i] }}</option>
+            }
+          }
+        </select></label
+      >
+    } @else if (!action.startsWith('profile-')) {
+      @if (tab === 'users') {
+        <label>Фамилия<input name="last" required [(ngModel)]="lastName" /></label
+        ><label>Имя<input name="first" required [(ngModel)]="firstName" /></label
+        ><label>Отчество<input name="middle" [(ngModel)]="middleName" /></label>
+        @if (!id) {
+          <label
+            >Пропуск<input
+              name="pass"
+              required
+              pattern="[0-9]{6}"
+              maxlength="6"
+              [(ngModel)]="passNumber" /></label
+          ><label
+            >Пароль<input
+              type="password"
+              autocomplete="new-password"
+              name="password"
+              required
+              [(ngModel)]="password" /></label
+          ><label
+            >Роль<select name="role" [(ngModel)]="role">
+              @for (r of roles; track r; let i = $index) {
+                <option [ngValue]="i">{{ roleNames[i] }}</option>
+              }
+            </select></label
+          >
+        }
+      } @else {
+        <label>Название<input name="name" required [(ngModel)]="name" /></label>
+        @if (tab === 'tasks') {
+          <label
+            >Предмет<select name="subject" required [(ngModel)]="subjectId">
+              <option disabled [ngValue]="0">Выберите предмет</option>
+              @for (s of catalog.subjects; track s.id) {
+                <option [ngValue]="s.id">{{ s.name }}</option>
+              }
+            </select></label
+          ><label
+            >Максимальный балл<input
+              name="points"
+              type="number"
+              required
+              min="0"
+              [(ngModel)]="maxPoints" /></label
+          ><label
+            >Приоритет<input
+              name="priority"
+              type="number"
+              min="0"
+              max="255"
+              required
+              [(ngModel)]="priority"
+          /></label>
+        }
+      }
+    }
+    @if (
+      action === 'profile-students' ||
+      (action === 'create' && tab === 'users' && role > 0 && role < 4)
+    ) {
+      <label
+        >Группа<select name="group" [(ngModel)]="groupId">
+          <option disabled [ngValue]="0">Выберите группу</option>
+          @for (g of catalog.groups; track g.id) {
+            <option [ngValue]="g.id">{{ g.name }}</option>
+          }
+        </select></label
+      >
+    }
+    @if (action === 'profile-teachers' || (action === 'create' && tab === 'users' && role === 4)) {
+      <label
+        >Учебные группы<select multiple name="groups" [(ngModel)]="groupIds">
+          @for (g of catalog.groups; track g.id) {
+            <option [ngValue]="g.id">{{ g.name }}</option>
+          }
+        </select></label
+      >
+    }
+    <div class="modal-actions">
+      <button type="button" class="ghost" [disabled]="busy()" (click)="edit = false">Отмена</button
+      ><button class="primary" [disabled]="busy() || form.invalid">Подтвердить</button>
+    </div>
+  </form>
+}

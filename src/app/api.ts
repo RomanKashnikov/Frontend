@@ -8,7 +8,15 @@ export interface Student {
   lastName: string;
   group: string;
 }
+export interface Catalog {
+  groups: { id: number; name: string }[];
+  subjects: { id: number; name: string }[];
+  tasks: { id: number; subjectId: number; name: string; maxPoints: number }[];
+  teachers: { id: number; firstName: string; lastName: string; groupIds: number[] }[];
+}
 export interface Queue {
+  groupIds: number[];
+  isClosed: boolean;
   id: number;
   title: string;
   subject: string;
@@ -17,11 +25,17 @@ export interface Queue {
   opensAt: string;
 }
 export interface Entry {
+  id: number;
+  taskId: number;
   queueId: number;
   studentId: number;
   joinedAt: string;
 }
 export interface Account {
+  id?: number;
+  firstName?: string;
+  lastName?: string;
+  middleName?: string;
   passNumber: string;
   role: string;
 }
@@ -52,6 +66,36 @@ export class Auth {
   get admin() {
     return this.account()?.role === 'Admin';
   }
+  get userId(): number | null {
+    if (this.account()?.id) return this.account()!.id!;
+    try {
+      const payload = this.token?.split('.')[1];
+      if (!payload) return null;
+      const data = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+      const id = Number(
+        data['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier'] ?? data.sub,
+      );
+      return Number.isInteger(id) && id > 0 ? id : null;
+    } catch {
+      return null;
+    }
+  }
+  get roleLabel() {
+    return (
+      (
+        {
+          Admin: 'Администратор',
+          Student: 'Студент',
+          Headman: 'Староста',
+          SubHeadman: 'Заместитель старосты',
+          Teacher: 'Преподаватель',
+        } as Record<string, string>
+      )[this.account()?.role || ''] || 'Пользователь'
+    );
+  }
+  get studentRole() {
+    return ['Student', 'Headman', 'SubHeadman'].includes(this.account()?.role || '');
+  }
   async restore() {
     if (!this.token) return false;
     try {
@@ -80,7 +124,9 @@ export class Auth {
 }
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const auth = inject(Auth);
-  const secured = req.url.startsWith('/api/') && !req.url.endsWith('/login');
+  const secured =
+    req.url.startsWith('/api/') &&
+    !['/api/auth/login', '/api/auth/register', '/api/auth/groups'].includes(req.url);
   return next(
     secured && auth.token
       ? req.clone({ setHeaders: { Authorization: 'Bearer ' + auth.token } })
@@ -96,7 +142,7 @@ export function message(e: unknown): string {
   if (e instanceof HttpErrorResponse) {
     if ([0, 502, 504].includes(e.status))
       return 'Нет соединения с сервером. Проверьте, что backend запущен.';
-    if (e.status === 403) return 'Нужны права администратора.';
+    if (e.status === 403) return 'Недостаточно прав для этого действия.';
     return (
       e.error?.message ||
       e.error?.detail ||

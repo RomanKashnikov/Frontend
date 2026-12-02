@@ -2,7 +2,8 @@ import { Component, inject, signal, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, RouterLink, RouterLinkActive } from '@angular/router';
-import { Api, Auth, Student, Queue, Entry, message } from './api';
+import { Api, Auth, Student, Queue, Entry, Catalog, message } from './api';
+import { Management } from './management';
 import { Brand } from './brand';
 interface QueueStudent extends Student {
   position: number;
@@ -20,7 +21,15 @@ interface TeacherLoad {
   queuesCount: number;
 }
 @Component({
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterLink, RouterLinkActive, Brand],
+  imports: [
+    CommonModule,
+    FormsModule,
+    ReactiveFormsModule,
+    RouterLink,
+    RouterLinkActive,
+    Brand,
+    Management,
+  ],
   templateUrl: './portal.html',
 })
 export class Portal implements OnInit, OnDestroy {
@@ -35,9 +44,11 @@ export class Portal implements OnInit, OnDestroy {
     students: 'Студенты',
     entries: 'Записи в очереди',
     reports: 'Отчёты',
+    directory: 'Справочник',
+    results: 'Результаты сдачи',
   };
   descriptions: Record<string, string> = {
-    queues: 'Выберите очередь, чтобы посмотреть участников или записать студента.',
+    queues: 'Выберите очередь, чтобы посмотреть участников и записаться на сдачу.',
     students: 'Список студентов и учебных групп.',
     entries: 'Все записи студентов в учебные очереди.',
     reports: 'Записи студентов и нагрузка преподавателей.',
@@ -59,25 +70,236 @@ export class Portal implements OnInit, OnDestroy {
   view: 'cards' | 'table' = 'cards';
   sortKey = 'title';
   descending = false;
-  modal = signal<'queue' | 'student' | 'entry' | 'details' | null>(null);
+  modal = signal<'queue' | 'student' | 'entry' | 'details' | 'grade' | null>(null);
   editing: Queue | null = null;
   pendingDelete = signal<{ path: string; label: string } | null>(null);
   queueForm = this.fb.nonNullable.group({
-    title: ['', Validators.required],
-    subject: ['', Validators.required],
-    teacher: ['', Validators.required],
-    room: ['', Validators.required],
-    opensAt: ['', Validators.required],
+    title: [''],
+    subjectId: [0, Validators.min(1)],
+    teacherId: [0, Validators.min(1)],
+    groupIds: [[] as number[], Validators.required],
+    room: [''],
+    opensAt: [''],
   });
   studentForm = this.fb.nonNullable.group({
     firstName: ['', Validators.required],
     lastName: ['', Validators.required],
-    group: ['', Validators.required],
+    groupId: [0, Validators.min(1)],
+    middleName: [''],
+    passNumber: ['', [Validators.required, Validators.pattern(/^\d{6}$/)]],
+    password: ['', Validators.required],
   });
   entryForm = this.fb.nonNullable.group({
     queueId: [0, [Validators.min(1)]],
-    studentId: [0, [Validators.min(1)]],
+    taskId: [0, [Validators.min(1)]],
   });
+  activeEntries = signal<Set<number>>(new Set());
+  pendingClose = signal<Queue | null>(null);
+  catalog = signal<Catalog>({ groups: [], subjects: [], tasks: [], teachers: [] });
+  grading: Entry | null = null;
+  gradeForm = this.fb.nonNullable.group({
+    result: [1, [Validators.min(0), Validators.max(2)]],
+    points: [0, Validators.min(0)],
+    description: [''],
+    startedAt: ['', Validators.required],
+  });
+  results = signal<
+    {
+      entryId: number;
+      result: number;
+      points: number | null;
+      description: string | null;
+      startedAt: string | null;
+      finishedAt: string | null;
+    }[]
+  >([]);
+  resultNames = ['Не сдано', 'Сдано', 'На доработку', 'Не успел'];
+  get managesQueues() {
+    return ['Admin', 'Headman', 'SubHeadman', 'Teacher'].includes(this.auth.account()?.role || '');
+  }
+  async openNow(q: Queue) {
+    if (!this.managesQueues || this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      await this.api.post('queues/' + q.id + '/open', {});
+      this.stopDetails();
+      await this.refreshParticipants(this.detailVersion);
+    } catch (e) {
+      this.error.set(message(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+  status(q: Queue) {
+    return q.isClosed
+      ? 'Закрыта'
+      : this.open(q)
+        ? 'Открыта'
+        : q.opensAt
+          ? 'Скоро открытие'
+          : 'Ожидает открытия';
+  }
+  ownGroup() {
+    const student = this.student(this.auth.userId || 0);
+    return this.catalog().groups.find((g) => g.name === student?.group);
+  }
+  adminStudent = 0;
+  eligibleStudents(id: number) {
+    const groups = this.catalog().groups.filter((g) => this.queue(id)?.groupIds.includes(g.id));
+    return this.students().filter((s) => groups.some((g) => g.name === s.group));
+  }
+  private createEntry() {
+    const data = this.entryForm.getRawValue();
+    if (
+      this.auth.admin &&
+      !this.eligibleStudents(data.queueId).some((s) => s.id === this.adminStudent)
+    )
+      throw new Error('Выберите студента из группы этой очереди.');
+    return this.api.post<Entry>(
+      this.auth.admin ? 'entries/students/' + this.adminStudent : 'entries',
+      data,
+    );
+  }
+  get waitingCount() {
+    return this.queues().filter((q) => !q.isClosed && !this.open(q)).length;
+  }
+  get openCount() {
+    return this.queues().filter((q) => this.open(q)).length;
+  }
+  get visibleResults() {
+    return this.auth.studentRole
+      ? this.results().filter((r) => this.entryById(r.entryId)?.studentId === this.auth.userId)
+      : this.results();
+  }
+  get passedCount() {
+    return this.visibleResults.filter((r) => r.result === 1).length;
+  }
+  get filteredResults() {
+    return this.visibleResults.filter((r) => {
+      const e = this.entryById(r.entryId);
+      return (
+        (!this.filter || r.result === Number(this.filter)) &&
+        this.matches([
+          e ? this.studentName(e.studentId) : '',
+          e ? this.queueName(e.queueId) : '',
+          e ? this.taskName(e.taskId) : '',
+          r.description || '',
+        ])
+      );
+    });
+  }
+  canJoin(q: Queue) {
+    if (this.auth.admin) return this.open(q);
+    const group = this.ownGroup();
+    return (
+      this.auth.studentRole &&
+      this.open(q) &&
+      (group ? q.groupIds.includes(group.id) : this.queues().some((item) => item.id === q.id))
+    );
+  }
+  canCancel(e: Entry) {
+    return (
+      this.activeEntries().has(e.id) &&
+      (this.auth.admin || (this.auth.studentRole && e.studentId === this.auth.userId))
+    );
+  }
+  canTeach(q: Queue) {
+    const t = this.catalog().teachers.find((t) => t.id === this.auth.userId);
+    return (
+      this.auth.account()?.role === 'Teacher' &&
+      (t
+        ? q.teacher === t.lastName + ' ' + t.firstName
+        : this.queues().some((item) => item.id === q.id))
+    );
+  }
+  canClose(q: Queue) {
+    if (!this.open(q) || !this.managesQueues) return false;
+    if (this.auth.admin) return true;
+    if (this.auth.account()?.role === 'Teacher') return this.canTeach(q);
+    const group = this.ownGroup();
+    return group ? q.groupIds.includes(group.id) : this.queues().some((item) => item.id === q.id);
+  }
+  tasksFor(queueId: number) {
+    const q = this.queue(queueId);
+    const subject = this.catalog().subjects.find((s) => s.name === q?.subject);
+    return this.catalog().tasks.filter((t) => t.subjectId === subject?.id);
+  }
+  taskName(id: number) {
+    return this.catalog().tasks.find((t) => t.id === id)?.name || 'Задание #' + id;
+  }
+  get allowedGroups() {
+    const teacher = this.catalog().teachers.find(
+      (t) => t.id === this.queueForm.controls.teacherId.value,
+    );
+    return teacher
+      ? this.catalog().groups.filter((g) => teacher.groupIds.includes(g.id))
+      : this.catalog().groups;
+  }
+  participantEntry(s: QueueStudent) {
+    return this.entries().find(
+      (e) =>
+        e.queueId === this.selectedQueue()?.id && e.studentId === s.id && e.joinedAt === s.joinedAt,
+    );
+  }
+  async closeQueue(q: Queue) {
+    if (!this.canClose(q) || this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      await this.api.post('queues/' + q.id + '/close', {});
+      this.pendingClose.set(null);
+      this.stopDetails();
+      void this.refreshParticipants(this.detailVersion);
+    } catch (e) {
+      this.error.set(message(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+  showGrade(e: Entry) {
+    this.stopDetails();
+    this.grading = e;
+    this.gradeForm.reset({
+      result: 1,
+      points: 0,
+      description: '',
+      startedAt: new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 19),
+    });
+    this.error.set('');
+    this.modal.set('grade');
+  }
+  async grade() {
+    this.gradeForm.markAllAsTouched();
+    if (this.gradeForm.invalid || !this.grading || this.busy()) return;
+    const v = this.gradeForm.getRawValue();
+    const max = this.catalog().tasks.find((t) => t.id === this.grading?.taskId)?.maxPoints || 0;
+    if (v.points > max) {
+      this.error.set('Максимальный балл: ' + max);
+      return;
+    }
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      await this.api.post('entries/' + this.grading.id + '/result', {
+        ...v,
+        startedAt: new Date(v.startedAt).toISOString(),
+      });
+      const q = this.selectedQueue();
+      if (q) this.showDetails(q);
+      else {
+        this.modal.set(null);
+        await this.load();
+      }
+      this.notice.set('Результат сохранён.');
+    } catch (e) {
+      this.error.set(message(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
   reportQueue = 0;
   reportStudent = 0;
   queueReport = signal<QueueStudent[] | null>(null);
@@ -86,6 +308,7 @@ export class Portal implements OnInit, OnDestroy {
   reportBusy = signal(false);
   private reportVersion = 0;
   ngOnInit() {
+    if (this.auth.studentRole) this.reportStudent = this.auth.userId || 0;
     this.sortKey =
       this.section === 'students' ? 'lastName' : this.section === 'entries' ? 'joinedAt' : 'title';
     void this.load();
@@ -115,7 +338,8 @@ export class Portal implements OnInit, OnDestroy {
     this.participantsError.set('');
     this.error.set('');
     this.joined.set('');
-    this.entryForm.reset({ queueId: q.id, studentId: 0 });
+    this.adminStudent = 0;
+    this.entryForm.reset({ queueId: q.id, taskId: 0 });
     this.modal.set('details');
     void this.refreshParticipants(this.detailVersion);
   }
@@ -123,8 +347,24 @@ export class Portal implements OnInit, OnDestroy {
     const q = this.selectedQueue();
     if (!q || version !== this.detailVersion) return;
     try {
-      const rows = await this.api.get<QueueStudent[]>('reports/queues/' + q.id + '/students');
+      const [rows, queues, entries] = await Promise.all([
+        this.api.get<QueueStudent[]>('reports/queues/' + q.id + '/students'),
+        this.api.get<Queue[]>('queues'),
+        this.api.get<Entry[]>('entries'),
+      ]);
       if (version !== this.detailVersion) return;
+      this.queues.set(queues);
+      this.entries.set(entries);
+      this.selectedQueue.set(queues.find((item) => item.id === q.id) || q);
+      this.activeEntries.update((current) => {
+        const next = new Set(current);
+        for (const entry of entries.filter((e) => e.queueId === q.id)) {
+          next.delete(entry.id);
+          if (rows.some((r) => r.id === entry.studentId && r.joinedAt === entry.joinedAt))
+            next.add(entry.id);
+        }
+        return next;
+      });
       this.participants.set(rows);
       this.participantsError.set('');
     } catch (e) {
@@ -137,6 +377,7 @@ export class Portal implements OnInit, OnDestroy {
     }
   }
   preciseDate(value: string) {
+    if (!value) return 'Не назначено';
     const d = new Date(this.utc(value));
     return (
       d.toLocaleDateString('ru-RU') +
@@ -149,22 +390,20 @@ export class Portal implements OnInit, OnDestroy {
   async join() {
     const q = this.selectedQueue();
     this.entryForm.markAllAsTouched();
-    if (!q || !this.open(q) || this.entryForm.invalid || this.busy()) return;
+    if (!q || !this.canJoin(q) || this.entryForm.invalid || this.busy()) return;
+    if (!this.tasksFor(q.id).some((t) => t.id === this.entryForm.controls.taskId.value)) {
+      this.error.set('Выберите задание по предмету очереди.');
+      return;
+    }
     this.busy.set(true);
     this.error.set('');
     this.joined.set('');
     const version = this.detailVersion;
     try {
-      const entry = await this.api.post<Entry>('entries', {
-        queueId: q.id,
-        studentId: this.entryForm.controls.studentId.value,
-      });
-      this.entries.update((rows) => [
-        ...rows.filter((e) => e.queueId !== entry.queueId || e.studentId !== entry.studentId),
-        entry,
-      ]);
+      const entry = await this.createEntry();
+      this.entries.update((rows) => [...rows.filter((e) => e.id !== entry.id), entry]);
       if (version === this.detailVersion) {
-        this.joined.set('Вы записаны в очередь.');
+        this.joined.set(this.auth.admin ? 'Студент записан в очередь.' : 'Вы записаны в очередь.');
         this.stopDetails();
         void this.refreshParticipants(this.detailVersion);
       }
@@ -178,14 +417,44 @@ export class Portal implements OnInit, OnDestroy {
     this.loading.set(true);
     this.error.set('');
     try {
-      const [q, s, e] = await Promise.all([
+      const [q, s, e, catalog, results] = await Promise.all([
         this.api.get<Queue[]>('queues'),
-        this.api.get<Student[]>('students'),
+        this.auth.admin ? this.api.get<Student[]>('students') : Promise.resolve([]),
         this.api.get<Entry[]>('entries'),
+        this.api.get<Catalog>('catalog'),
+        this.api.get<ReturnType<typeof this.results>>('entryresults'),
       ]);
+      this.results.set(results);
+      this.catalog.set(catalog);
       this.queues.set(q);
       this.students.set(s);
       this.entries.set(e);
+      const reports = await Promise.all(
+        q.map((queue) => this.api.get<QueueStudent[]>('reports/queues/' + queue.id + '/students')),
+      );
+      if (!this.auth.admin) {
+        const known = new Map(reports.flat().map((r) => [r.id, r as Student]));
+        const me = this.auth.account();
+        if (this.auth.studentRole && me?.id && !known.has(me.id))
+          known.set(me.id, {
+            id: me.id,
+            firstName: me.firstName || '',
+            lastName: me.lastName || '',
+            group: '',
+          });
+        this.students.set([...known.values()]);
+      }
+      this.activeEntries.set(
+        new Set(
+          e
+            .filter((entry) =>
+              reports[q.findIndex((queue) => queue.id === entry.queueId)]?.some(
+                (r) => r.id === entry.studentId && r.joinedAt === entry.joinedAt,
+              ),
+            )
+            .map((entry) => entry.id),
+        ),
+      );
     } catch (e) {
       this.error.set(message(e));
     } finally {
@@ -196,6 +465,7 @@ export class Portal implements OnInit, OnDestroy {
     return /(?:Z|[+-]\d\d:\d\d)$/.test(v) ? v : v + 'Z';
   }
   date(v: string) {
+    if (!v) return 'Не назначено';
     return new Date(this.utc(v)).toLocaleString('ru-RU', {
       day: '2-digit',
       month: 'short',
@@ -205,7 +475,10 @@ export class Portal implements OnInit, OnDestroy {
     });
   }
   open(q: Queue) {
-    return this.now() >= new Date(this.utc(q.opensAt)).getTime();
+    return !q.isClosed && this.now() >= new Date(this.utc(q.opensAt)).getTime();
+  }
+  entryById(id: number) {
+    return this.entries().find((e) => e.id === id);
   }
   count(id: number) {
     return this.entries().filter((e) => e.queueId === id).length;
@@ -281,22 +554,26 @@ export class Portal implements OnInit, OnDestroy {
     return this.sortKey === key ? (this.descending ? ' ↓' : ' ↑') : '';
   }
   showQueue(q?: Queue) {
-    if (!this.auth.admin) return;
+    if (!this.managesQueues) return;
     this.error.set('');
     this.editing = q || null;
-    let d = q ? new Date(this.utc(q.opensAt)) : new Date(Date.now() + 3600000);
+    let d = q?.opensAt ? new Date(this.utc(q.opensAt)) : new Date(Date.now() + 3600000);
     const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     this.queueForm.reset({
       title: q?.title || '',
-      subject: q?.subject || '',
-      teacher: q?.teacher || '',
+      subjectId: this.catalog().subjects.find((s) => s.name === q?.subject)?.id || 0,
+      teacherId:
+        this.catalog().teachers.find((t) => t.lastName + ' ' + t.firstName === q?.teacher)?.id ||
+        (this.auth.account()?.role === 'Teacher' ? this.auth.userId || 0 : 0),
+      groupIds: q?.groupIds || [],
       room: q?.room || '',
-      opensAt: local,
+      opensAt: q?.opensAt ? local : '',
     });
     if (q) {
-      this.queueForm.controls.subject.disable();
-      this.queueForm.controls.teacher.disable();
-      if (this.open(q)) this.queueForm.controls.opensAt.disable();
+      this.queueForm.controls.subjectId.disable();
+      this.queueForm.controls.groupIds.disable();
+      this.queueForm.controls.teacherId.disable();
+      if (q.isClosed || this.open(q)) this.queueForm.controls.opensAt.disable();
       else this.queueForm.controls.opensAt.enable();
     } else this.queueForm.enable();
     this.modal.set('queue');
@@ -309,12 +586,15 @@ export class Portal implements OnInit, OnDestroy {
   }
   showEntry(id = 0) {
     this.error.set('');
-    this.entryForm.reset({ queueId: id, studentId: 0 });
+    this.adminStudent = 0;
+    this.entryForm.reset({ queueId: id, taskId: 0 });
     this.modal.set('entry');
   }
   close() {
     if (!this.busy()) {
+      this.stopDetails();
       this.modal.set(null);
+      this.selectedQueue.set(null);
       this.error.set('');
     }
   }
@@ -324,6 +604,7 @@ export class Portal implements OnInit, OnDestroy {
   async save() {
     if (this.busy()) return;
     const kind = this.modal();
+    if (!['queue', 'student', 'entry'].includes(kind || '')) return;
     const form =
       kind === 'queue' ? this.queueForm : kind === 'student' ? this.studentForm : this.entryForm;
     form.markAllAsTouched();
@@ -332,16 +613,19 @@ export class Portal implements OnInit, OnDestroy {
     this.error.set('');
     try {
       if (kind === 'queue') {
-        if (!this.auth.admin) throw new Error('Нужны права администратора.');
+        if (!this.managesQueues) throw new Error('Недостаточно прав.');
         const v = this.queueForm.getRawValue();
-        if ([v.title, v.subject, v.teacher, v.room].some((s) => !s.trim()))
-          throw new Error('Заполните все текстовые поля.');
         const opensAt =
-          this.editing && this.open(this.editing)
-            ? this.utc(this.editing.opensAt)
-            : new Date(v.opensAt).toISOString();
+          this.editing && (this.editing.isClosed || this.open(this.editing))
+            ? this.editing.opensAt
+              ? this.utc(this.editing.opensAt)
+              : null
+            : v.opensAt
+              ? new Date(v.opensAt).toISOString()
+              : null;
         if (
           (!this.editing || opensAt !== this.utc(this.editing.opensAt)) &&
+          opensAt &&
           new Date(opensAt).getTime() < Date.now()
         )
           throw new Error('Время открытия должно быть в будущем.');
@@ -355,21 +639,32 @@ export class Portal implements OnInit, OnDestroy {
           await this.api.post('queues', {
             ...v,
             title: v.title.trim(),
-            subject: v.subject.trim(),
-            teacher: v.teacher.trim(),
+            subjectId: v.subjectId,
+            teacherId: v.teacherId,
+            groupIds: v.groupIds,
             room: v.room.trim(),
             opensAt,
           });
       } else if (kind === 'student') {
         if (!this.auth.admin) throw new Error('Нужны права администратора.');
         const v = this.studentForm.getRawValue();
-        if (Object.values(v).some((s) => !s.trim())) throw new Error('Заполните все поля.');
-        await this.api.post(
-          'students',
-          Object.fromEntries(Object.entries(v).map(([k, v]) => [k, v.trim()])),
-        );
+        if ([v.firstName, v.lastName, v.passNumber, v.password].some((s) => !s.trim()))
+          throw new Error('Заполните обязательные поля.');
+        await this.api.post('students', {
+          ...v,
+          firstName: v.firstName.trim(),
+          lastName: v.lastName.trim(),
+          middleName: v.middleName.trim(),
+        });
       } else {
-        await this.api.post('entries', this.entryForm.getRawValue());
+        const q = this.queue(this.entryForm.controls.queueId.value);
+        if (
+          !q ||
+          !this.canJoin(q) ||
+          !this.tasksFor(q.id).some((t) => t.id === this.entryForm.controls.taskId.value)
+        )
+          throw new Error('Запись в эту очередь недоступна.');
+        await this.createEntry();
       }
       this.modal.set(null);
       this.notice.set('Изменения сохранены.');

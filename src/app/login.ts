@@ -1,10 +1,10 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { Auth, message } from './api';
 import { Brand } from './brand';
 @Component({
-  imports: [ReactiveFormsModule, Brand],
+  imports: [ReactiveFormsModule, Brand, RouterLink],
   template: ` <div class="login-page">
     <main class="login-main login-centered">
       <header class="login-heading">
@@ -45,6 +45,7 @@ import { Brand } from './brand';
             {{ busy() ? 'Входим…' : 'Войти' }} <span>→</span>
           </button>
         </form>
+        <a class="registration-link" routerLink="/register">Создать аккаунт</a>
       </section>
     </main>
     <footer>
